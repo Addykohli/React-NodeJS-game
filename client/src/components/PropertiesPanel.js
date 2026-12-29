@@ -50,14 +50,16 @@ const PropertiesPanel = () => {
   
   const getOwnerColor = (tileId) => {
     if (!players) return 'rgba(255, 255, 255, 0.6)';
-    const owner = Object.values(players).find(p => 
-      p.properties && p.properties.some(prop => prop.id === tileId)
+    const owner = Object.values(players).find(p =>
+      p.properties && p.properties.some(prop =>
+        typeof prop === 'object' ? prop?.id === tileId : Number(prop) === tileId
+      )
     );
-    
+
     if (!owner) return 'rgba(255, 255, 255, 0.6)';
-    
-    return owner.socketId === player?.socketId 
-      ? 'rgba(0, 255, 0, 0.6)' 
+
+    return owner.socketId === player?.socketId
+      ? 'rgba(0, 255, 0, 0.6)'
       : 'rgba(255, 0, 0, 0.6)';
   };
 

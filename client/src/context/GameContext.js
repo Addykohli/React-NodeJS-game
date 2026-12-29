@@ -600,8 +600,11 @@ export function GameProvider({ children }) {
       );
     });
 
-    socket.on('playersStateUpdate', ({ players }) => {
+    socket.on('playersStateUpdate', ({ players, currentPlayerId: cid }) => {
       setPlayers(players);
+      if (cid) {
+        setCurrentPlayerId(cid);
+      }
 
       const updatedPlayer = players.find(p => p.socketId === socket.id);
       if (updatedPlayer) {

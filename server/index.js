@@ -830,9 +830,11 @@ io.on('connection', socket => {
         console.log(`- Properties: ${JSON.stringify(player.properties, null, 2)}`);
       });
       console.log('======================');
-      const disconnectedPlayer = disconnectedPlayers.get(name);
+      const disconnectedPlayer = disconnectedPlayers.get(name) ||
+        engine.session.players.find(p => p.name.toLowerCase() === name.toLowerCase());
       if (disconnectedPlayer) {
         const oldSocketId = disconnectedPlayer.socketId;
+        const livePlayer = engine.getPlayer(oldSocketId);
 
         try {
           const playerState = await Player.findOne({
@@ -846,45 +848,48 @@ io.on('connection', socket => {
               },
               { where: { socketId: oldSocketId } }
             );
-
-            engine.session.players = engine.session.players.map(p =>
-              p.socketId === oldSocketId ? {
-                ...playerState.get(),
-                socketId: socket.id,
-              } : p
-            );
-
-            lobbyPlayers = lobbyPlayers.map(p =>
-              p.socketId === oldSocketId ? {
-                ...playerState.get(),
-                socketId: socket.id,
-              } : p
-            );
-
-            disconnectedPlayer.socketId = socket.id;
-            disconnectedPlayer.hasMoved = playerState.hasMoved;
-            disconnectedPlayer.money = playerState.money;
-            disconnectedPlayer.properties = playerState.properties;
-            disconnectedPlayer.loan = playerState.loan;
-            disconnectedPlayer.piece = playerState.piece;
-            disconnectedPlayer.tileId = playerState.tileId;
-            disconnectedPlayer.prevTile = playerState.prevTile;
           }
+
+          const mergedState = {
+            ...(playerState ? playerState.get() : {}),
+            ...(livePlayer || {}),
+            socketId: socket.id,
+          };
+
+          engine.session.players = engine.session.players.map(p =>
+            p.socketId === oldSocketId ? mergedState : p
+          );
+
+          lobbyPlayers = [...engine.session.players];
+
+          disconnectedPlayer.socketId = socket.id;
+          disconnectedPlayer.hasMoved = mergedState.hasMoved;
+          disconnectedPlayer.hasRolled = mergedState.hasRolled;
+          disconnectedPlayer.money = mergedState.money;
+          disconnectedPlayer.properties = mergedState.properties;
+          disconnectedPlayer.loan = mergedState.loan;
+          disconnectedPlayer.piece = mergedState.piece;
+          disconnectedPlayer.tileId = mergedState.tileId;
+          disconnectedPlayer.prevTile = mergedState.prevTile;
         } catch (err) {
           console.error('Error restoring player state:', err);
         }
 
         disconnectedPlayers.delete(name);
 
-        const isCurrentPlayer = engine.session.players[engine.session.currentPlayerIndex].socketId === socket.id;
+        const activeTurnSocketId = engine.session.players[engine.session.currentPlayerIndex]?.socketId;
+        const isCurrentPlayer = activeTurnSocketId === socket.id;
 
         socket.emit('gameStart', {
           players: engine.session.players,
           sessionId: currentSessionId,
-          currentPlayerId: engine.session.players[engine.session.currentPlayerIndex].socketId
+          currentPlayerId: activeTurnSocketId
         });
 
-        io.emit('lobbyUpdate', lobbyPlayers);
+        io.emit('playersStateUpdate', {
+          players: engine.session.players,
+          currentPlayerId: activeTurnSocketId
+        });
 
         const currentPlayer = engine.getPlayer(socket.id);
         if (currentPlayer) {
@@ -1967,6 +1972,7 @@ io.on('connection', socket => {
     if (disconnectingPlayer && hasStarted) {
       if (!disconnectingPlayer.hasQuit) {
         console.log(`Storing disconnected player: ${disconnectingPlayer.name}`);
+        disconnectedPlayers.set(disconnectingPlayer.name, disconnectingPlayer);
 
         try {
           const currentPlayer = engine.getPlayer(socket.id);
@@ -1982,6 +1988,7 @@ io.on('connection', socket => {
                   tileId: currentPlayer.tileId,
                   prevTile: currentPlayer.prevTile,
                   hasMoved: currentPlayer.hasMoved,
+                  hasRolled: currentPlayer.hasRolled,
                   piece: currentPlayer.piece
                 },
                 {
@@ -2009,8 +2016,6 @@ io.on('connection', socket => {
         } catch (err) {
           console.error('Error in disconnect handler:', err);
         }
-
-        disconnectedPlayers.set(disconnectingPlayer.name, disconnectingPlayer);
 
       }
     } else if (!hasStarted) {
