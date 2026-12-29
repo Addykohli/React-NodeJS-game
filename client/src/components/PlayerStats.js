@@ -192,7 +192,7 @@ const PlayerStats = () => {
         }
 
         return (
-          <div key={p.socketId} style={style}>
+          <div key={p.socketId} data-player-socket-id={p.socketId} style={style}>
             
             {/* Stats content */}
             <div style={{ flex: 1 }}>

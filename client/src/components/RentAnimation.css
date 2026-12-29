@@ -1,0 +1,58 @@
+.rent-animation-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  overflow: hidden;
+}
+
+.rent-cash-bill {
+  position: fixed;
+  width: 110px;
+  height: auto;
+  transform: translate(-50%, -50%) scale(0.85) rotate(-8deg);
+  opacity: 0;
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.6));
+  animation: rentCashFly 2.3s cubic-bezier(0.25, 0.8, 0.25, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.rent-cash-amount {
+  position: fixed;
+  transform: translate(-50%, -50%) scale(0.9);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 2px solid #4ade80;
+  color: #4ade80;
+  font-weight: 800;
+  font-size: 1.4rem;
+  white-space: nowrap;
+  opacity: 0;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+  animation: rentCashFly 2.35s cubic-bezier(0.25, 0.8, 0.25, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes rentCashFly {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.75) rotate(-10deg);
+  }
+  12% {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--mid-dx) * 0.25), calc(-50% + var(--mid-dy) * 0.25)) scale(1.05) rotate(-4deg);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--mid-dx)), calc(-50% + var(--mid-dy))) scale(1.25) rotate(4deg);
+  }
+  88% {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--end-dx)), calc(-50% + var(--end-dy))) scale(0.95) rotate(2deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--end-dx)), calc(-50% + var(--end-dy))) scale(0.65) rotate(0deg);
+  }
+}

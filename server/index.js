@@ -1757,6 +1757,14 @@ io.on('connection', socket => {
     io.emit('chatMessage', message);
   });
 
+  socket.on('casinoBetUpdate', ({ betAmount, selectedBet }) => {
+    io.emit('casinoBetUpdate', {
+      playerId: socket.id,
+      betAmount,
+      selectedBet
+    });
+  });
+
   socket.on('casinoRoll', async ({ betAmount, betType }) => {
 
     const player = engine.getPlayer(socket.id);

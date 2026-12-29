@@ -15,13 +15,14 @@ import Chat from './Chat';
 import TradePanel from './TradePanel';
 import PropertiesPanel from './PropertiesPanel';
 import MasterTerminal from './MasterTerminal';
+import RentAnimation from './RentAnimation';
 
 const diceImages = {};
 for (let i = 1; i <= 6; i++) {
   diceImages[i] = require(`../assets/dice/dice${i}.png`);
 }
 
-const CasinoBetting = ({ isMyTurn, currentMoney, socket, player, onCasinoPlayed, isRpsActive }) => {
+const CasinoBetting = ({ isMyTurn, isSpectator, currentMoney, socket, player, onCasinoPlayed, isRpsActive }) => {
   const [betAmount, setBetAmount] = useState(1000);
   const [selectedBet, setSelectedBet] = useState(null);
   const [showResult, setShowResult] = useState(null);
@@ -29,33 +30,51 @@ const CasinoBetting = ({ isMyTurn, currentMoney, socket, player, onCasinoPlayed,
   const [isActive, setIsActive] = useState(true);
 
   const handleAmountChange = (delta) => {
+    if (isSpectator) return;
     const newAmount = Math.max(1000, Math.min(15000, currentMoney, betAmount + delta));
     setBetAmount(newAmount);
+    socket.emit('casinoBetUpdate', { betAmount: newAmount, selectedBet });
   };
 
   const handleBetSelect = (bet) => {
+    if (isSpectator) return;
     setSelectedBet(bet);
+    socket.emit('casinoBetUpdate', { betAmount, selectedBet: bet });
   };
 
   const handleRoll = () => {
+    if (isSpectator) return;
     if (selectedBet && betAmount >= 1000 && betAmount <= currentMoney) {
       socket.emit('casinoRoll', { betAmount, betType: selectedBet });
     }
   };
 
   useEffect(() => {
-    const handleCasinoResult = ({ playerId, dice, amount, won, playerMoney }) => {
-      if (playerId === player.socketId) {
-        setDiceResult(dice);
-        setShowResult({ won, amount });
-        setIsActive(false);
-        onCasinoPlayed();
+    const handleCasinoBetUpdate = ({ playerId, betAmount: updatedAmount, selectedBet: updatedBet }) => {
+      if (playerId === player?.socketId && isSpectator) {
+        if (typeof updatedAmount === 'number') setBetAmount(updatedAmount);
+        if (updatedBet !== undefined) setSelectedBet(updatedBet);
       }
     };
 
+    const handleCasinoResult = ({ playerId, dice, amount, won }) => {
+      if (playerId === player?.socketId) {
+        setDiceResult(dice);
+        setShowResult({ won, amount });
+        setIsActive(false);
+        if (!isSpectator && onCasinoPlayed) {
+          onCasinoPlayed();
+        }
+      }
+    };
+
+    socket.on('casinoBetUpdate', handleCasinoBetUpdate);
     socket.on('casinoResult', handleCasinoResult);
-    return () => socket.off('casinoResult', handleCasinoResult);
-  }, [socket, player.socketId, onCasinoPlayed]);
+    return () => {
+      socket.off('casinoBetUpdate', handleCasinoBetUpdate);
+      socket.off('casinoResult', handleCasinoResult);
+    };
+  }, [socket, player?.socketId, isSpectator, onCasinoPlayed]);
 
   
   const diceImages = {
@@ -106,7 +125,9 @@ if (!isActive) {
             borderRadius: '8px',
             textAlign: 'center'
           }}>
-            {showResult.won ? `You won $${showResult.amount}!` : `You lost $${showResult.amount}`}
+            {showResult.won
+              ? `${isSpectator ? `${player?.name} won` : 'You won'} $${showResult.amount}!`
+              : `${isSpectator ? `${player?.name} lost` : 'You lost'} $${showResult.amount}`}
           </div>
         </div>
       );
@@ -135,6 +156,16 @@ if (!isActive) {
         gap: '10px'
       }}>
       
+        {isSpectator && (
+          <div style={{
+            fontSize: '1.1em',
+            fontWeight: 'bold',
+            color: '#FFD54F',
+            textAlign: 'center'
+          }}>
+            {player?.name} at Casino
+          </div>
+        )}
         <div style={{ 
           display: 'flex', 
           alignItems: 'center',
@@ -144,23 +175,25 @@ if (!isActive) {
           borderRadius: '8px',
           border: '1px solid rgba(255, 255, 255, 0.1)'
         }}>
-          <button
-            onClick={() => handleAmountChange(-500)}
-            disabled={!isMyTurn || betAmount <= 1000 || isRpsActive}
-            style={{
-              padding: '6px 12px',
-              fontSize: '1.2em',
-              cursor: isMyTurn ? 'pointer' : 'not-allowed',
-              backgroundColor: isMyTurn && betAmount > 1000 ? '#ff4444' : 'rgba(255, 68, 68, 0.5)',
-              color: 'white',
-              border: 'none',
-              borderRadius: '4px',
-              width: '36px',
-              transition: 'all 0.2s ease'
-            }}
-          >
-            -
-          </button>
+          {!isSpectator && (
+            <button
+              onClick={() => handleAmountChange(-500)}
+              disabled={!isMyTurn || betAmount <= 1000 || isRpsActive}
+              style={{
+                padding: '6px 12px',
+                fontSize: '1.2em',
+                cursor: isMyTurn ? 'pointer' : 'not-allowed',
+                backgroundColor: isMyTurn && betAmount > 1000 ? '#ff4444' : 'rgba(255, 68, 68, 0.5)',
+                color: 'white',
+                border: 'none',
+                borderRadius: '4px',
+                width: '36px',
+                transition: 'all 0.2s ease'
+              }}
+            >
+              -
+            </button>
+          )}
           <div style={{
             padding: '4px 4px',
             minWidth: '100px',
@@ -171,23 +204,25 @@ if (!isActive) {
           }}>
             ${betAmount}
           </div>
-          <button
-            onClick={() => handleAmountChange(500)}
-            disabled={!isMyTurn || betAmount >= currentMoney || isRpsActive}
-            style={{
-              padding: '6px 12px',
-              fontSize: '1.2em',
-              cursor: isMyTurn ? 'pointer' : 'not-allowed',
-              backgroundColor: isMyTurn && betAmount < currentMoney ? '#4CAF50' : 'rgba(76, 175, 80, 0.5)',
-              color: 'white',
-              border: 'none',
-              borderRadius: '4px',
-              width: '36px',
-              transition: 'all 0.2s ease'
-            }}
-          >
-            +
-          </button>
+          {!isSpectator && (
+            <button
+              onClick={() => handleAmountChange(500)}
+              disabled={!isMyTurn || betAmount >= currentMoney || isRpsActive}
+              style={{
+                padding: '6px 12px',
+                fontSize: '1.2em',
+                cursor: isMyTurn ? 'pointer' : 'not-allowed',
+                backgroundColor: isMyTurn && betAmount < currentMoney ? '#4CAF50' : 'rgba(76, 175, 80, 0.5)',
+                color: 'white',
+                border: 'none',
+                borderRadius: '4px',
+                width: '36px',
+                transition: 'all 0.2s ease'
+              }}
+            >
+              +
+            </button>
+          )}
         </div>
 
         {/* Bet type buttons */}
@@ -204,59 +239,84 @@ if (!isActive) {
             { type: '7', label: '7', odds: '3x' },
             { type: 'above', label: 'Above', odds: '2x' }
           ].map(bet => (
-            <button
-              key={bet.type}
-              onClick={() => handleBetSelect(bet.type)}
-              disabled={!isMyTurn}
-              style={{
-                padding: '4px',
-                backgroundColor: selectedBet === bet.type ? '#2196F3' : 'rgba(33, 150, 243, 0.3)',
-                color: '#fff',
-                border: selectedBet === bet.type ? '2px solid #90CAF9' : '1px solid rgba(255, 255, 255, 0.1)',
-                borderRadius: '6px',
-                cursor: isMyTurn ? 'pointer' : 'not-allowed',
-                fontSize: '1.2em',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: '4px',
-                minWidth: '70px',
-                transition: 'all 0.2s ease'
-              }}
-            >
-              <span>{bet.label}</span>
-              <span style={{ 
-                fontSize: '0.8em',
-                opacity: 0.8 
-              }}>{bet.odds}</span>
-            </button>
+            isSpectator ? (
+              <div
+                key={bet.type}
+                style={{
+                  padding: '4px',
+                  backgroundColor: selectedBet === bet.type ? '#2196F3' : 'rgba(33, 150, 243, 0.3)',
+                  color: '#fff',
+                  border: selectedBet === bet.type ? '2px solid #90CAF9' : '1px solid rgba(255, 255, 255, 0.1)',
+                  borderRadius: '6px',
+                  fontSize: '1.2em',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: '4px',
+                  minWidth: '70px',
+                  transition: 'all 0.2s ease'
+                }}
+              >
+                <span>{bet.label}</span>
+                <span style={{ fontSize: '0.8em', opacity: 0.8 }}>{bet.odds}</span>
+              </div>
+            ) : (
+              <button
+                key={bet.type}
+                onClick={() => handleBetSelect(bet.type)}
+                disabled={!isMyTurn}
+                style={{
+                  padding: '4px',
+                  backgroundColor: selectedBet === bet.type ? '#2196F3' : 'rgba(33, 150, 243, 0.3)',
+                  color: '#fff',
+                  border: selectedBet === bet.type ? '2px solid #90CAF9' : '1px solid rgba(255, 255, 255, 0.1)',
+                  borderRadius: '6px',
+                  cursor: isMyTurn ? 'pointer' : 'not-allowed',
+                  fontSize: '1.2em',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: '4px',
+                  minWidth: '70px',
+                  transition: 'all 0.2s ease'
+                }}
+              >
+                <span>{bet.label}</span>
+                <span style={{ 
+                  fontSize: '0.8em',
+                  opacity: 0.8 
+                }}>{bet.odds}</span>
+              </button>
+            )
           ))}
         </div>
 
         {/* Roll button */}
-        <button
-          onClick={handleRoll}
-          disabled={!isMyTurn || !selectedBet || betAmount < 1000 || betAmount > currentMoney || isRpsActive}
-          style={{
-            padding: '10px 30px',
-            backgroundColor: isMyTurn && selectedBet && betAmount >= 1000 && betAmount <= currentMoney 
-              ? '#FFA000' 
-              : 'rgba(255, 160, 0, 0.3)',
-            color: '#fff',
-            border: 'none',
-            borderRadius: '8px',
-            cursor: isMyTurn && selectedBet ? 'pointer' : 'not-allowed',
-            fontSize: '1.2em',
-            fontWeight: 'bold',
-            letterSpacing: '1px',
-            textTransform: 'uppercase',
-            transition: 'all 0.3s ease',
-            boxShadow: isMyTurn && selectedBet ? '0 2px 8px rgba(255, 160, 0, 0.4)' : 'none',
-            width: '100%'
-          }}
-        >
-          Roll Dice
-        </button>
+        {!isSpectator && (
+          <button
+            onClick={handleRoll}
+            disabled={!isMyTurn || !selectedBet || betAmount < 1000 || betAmount > currentMoney || isRpsActive}
+            style={{
+              padding: '10px 30px',
+              backgroundColor: isMyTurn && selectedBet && betAmount >= 1000 && betAmount <= currentMoney 
+                ? '#FFA000' 
+                : 'rgba(255, 160, 0, 0.3)',
+              color: '#fff',
+              border: 'none',
+              borderRadius: '8px',
+              cursor: isMyTurn && selectedBet ? 'pointer' : 'not-allowed',
+              fontSize: '1.2em',
+              fontWeight: 'bold',
+              letterSpacing: '1px',
+              textTransform: 'uppercase',
+              transition: 'all 0.3s ease',
+              boxShadow: isMyTurn && selectedBet ? '0 2px 8px rgba(255, 160, 0, 0.4)' : 'none',
+              width: '100%'
+            }}
+          >
+            Roll Dice
+          </button>
+        )}
 
         {/* Current money display */}
         <div style={{
@@ -264,7 +324,7 @@ if (!isActive) {
           color: '#aaa',
           textAlign: 'center'
         }}>
-          Your Money: ${currentMoney.toLocaleString()}
+          {isSpectator ? `${player?.name}'s Money` : 'Your Money'}: ${currentMoney.toLocaleString()}
         </div>
       </div>
     </div>
@@ -583,6 +643,9 @@ export default function GameScreen() {
     });
 
     socket.on('rentPaid', ({ payerSocketId, payerMoney, payerLoan, ownerSocketId, ownerMoney, amount, baseRent, multiplier, propertyName }) => {
+      window.dispatchEvent(new CustomEvent('rentPaidAnimation', {
+        detail: { payerSocketId, ownerSocketId, amount }
+      }));
       
       setPlayers(prevPlayers => {
         const updatedPlayers = prevPlayers.map(p => {
@@ -1792,6 +1855,7 @@ export default function GameScreen() {
           {/* Dashboard Section */}
           <div
             className="footer-section"
+            data-player-socket-id={player?.socketId}
             style={{
               flex: '1 1 0',
               minWidth: 0,
@@ -2065,13 +2129,19 @@ export default function GameScreen() {
                 );
               }
 
-              if (inCasino) {
+              const activeTurnPlayer = players.find(p => p.socketId === currentPlayerId);
+              const spectatorInCasino = !isMyTurn && activeTurnPlayer?.tileId === 16 && activeTurnPlayer?.hasRolled;
+
+              if (inCasino || spectatorInCasino) {
+                const casinoPlayer = isMyTurn ? player : activeTurnPlayer;
                 return (
-                  <CasinoBetting 
-                    isMyTurn={isMyTurn} 
-                    currentMoney={player?.money || 0}
+                  <CasinoBetting
+                    key={currentPlayerId || 'casino'}
+                    isMyTurn={isMyTurn}
+                    isSpectator={!isMyTurn}
+                    currentMoney={casinoPlayer?.money || 0}
                     socket={socket}
-                    player={player}
+                    player={casinoPlayer}
                     onCasinoPlayed={() => setHasCasinoPlayed(true)}
                     isRpsActive={isRpsActive}
                   />
@@ -2361,7 +2431,7 @@ export default function GameScreen() {
           }
         `}</style>
       </div>
-      
+      <RentAnimation />
     </div>
     
   );
