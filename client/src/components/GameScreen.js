@@ -1,9 +1,15 @@
-import React, { useContext, useState, useEffect, useRef } from 'react';
+import React, { useContext, useState, useEffect, useRef, useMemo } from 'react';
 import bgImage from '../assets/bg.png';
 import startIcon from '../assets/start.png';
 import hotelIcon from '../assets/hotel.png';
 import casinoIcon from '../assets/casino.png';
 import roadIcon from '../assets/road.png';
+import diceBoardImage from '../assets/diceBoard.png';
+import cash1000 from '../assets/cash1000.png';
+import cash10000 from '../assets/cash10000.png';
+import cash500 from '../assets/cash500.png';
+import cash5000 from '../assets/cash5000.png';
+import cashBehind from '../assets/cashBehind.png';
 import Board from './Board';
 import DiceRoller from './DiceRoller';
 import PlayerStats from './PlayerStats';
@@ -465,6 +471,34 @@ export default function GameScreen() {
   };
 
   const tileMeta = tiles.find(t => t.id === player?.tileId);
+
+  const unboughtProperties = (players || []).length
+    ? tiles.filter(t => t.type === 'property' && !(players || []).some(p => (p.properties || []).includes(t.id)))
+    : tiles.filter(t => t.type === 'property');
+  const decorSeedKey = unboughtProperties.map(p => p.id).join(',');
+  const decor = useMemo(() => {
+    // deterministic pseudo-random based on current unbought property set
+    let seed = 0;
+    for (let i = 0; i < decorSeedKey.length; i++) seed = (seed * 31 + decorSeedKey.charCodeAt(i)) >>> 0;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+    const cashPool = [cashBehind, cashBehind, cash500, cash1000, cash5000, cash10000, cash500, cash1000];
+    const cashDecor = Array.from({ length: 9 }, () => ({
+      src: pick(cashPool),
+      x: Math.round(20 + rand() * 660),
+      y: Math.round(10 + rand() * 210),
+      rot: Math.round(rand() * 80 - 40),
+      size: Math.round(50 + rand() * 60)
+    }));
+    const shuffled = [...unboughtProperties].sort(() => rand() - 0.5);
+    const cards = shuffled.slice(0, 3).map((p) => ({
+      ...p,
+      _x: Math.round(120 + rand() * 500),
+      _y: Math.round(30 + rand() * 130),
+      _rot: Math.round(rand() * 36 - 18)
+    }));
+    return { cashDecor, cards };
+  }, [decorSeedKey]);
   
   const calculateNetWorth = (player) => {
     if (!player) return 0;
@@ -1577,6 +1611,84 @@ export default function GameScreen() {
           height: '100%',
           minHeight: '600px'
         }}>
+          {/* Top-left decor: diceboard + scattered cash + unbought property cards */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: '-90px',
+              left: '-260px',
+              width: '860px',
+              height: '360px',
+              zIndex: 6,
+              pointerEvents: 'none'
+            }}
+          >
+            <img
+              src={diceBoardImage}
+              alt="Dice board"
+              style={{
+                position: 'absolute',
+                top: '0px',
+                left: '0px',
+                width: '800px',   /* ~4x area of a player info box (400x150) */
+                height: '300px',
+                objectFit: 'fill',
+                zIndex: 2,
+                filter: 'drop-shadow(0 8px 14px rgba(0,0,0,0.55))'
+              }}
+            />
+            {decor.cashDecor.map((c, i) => (
+              <img
+                key={`cash-decor-${i}`}
+                src={c.src}
+                alt=""
+                style={{
+                  position: 'absolute',
+                  left: `${c.x}px`,
+                  top: `${c.y}px`,
+                  width: `${c.size}px`,
+                  height: 'auto',
+                  transform: `rotate(${c.rot}deg)`,
+                  zIndex: c.src === cashBehind ? 1 : 3,
+                  opacity: 0.95,
+                  filter: 'drop-shadow(0 3px 5px rgba(0,0,0,0.45))'
+                }}
+              />
+            ))}
+            {decor.cards.map((p, i) => {
+              const ownedPropsForMult = [];
+              // unbought card: no multiplier context from an owner; show base rent only
+              return (
+                <div
+                  key={`unbought-${p.id}-${i}`}
+                  style={{
+                    position: 'absolute',
+                    left: `${p._x}px`,
+                    top: `${p._y}px`,
+                    width: '168px',
+                    height: '118px',
+                    backgroundColor: 'rgb(200, 240, 264)',
+                    border: '2px solid #666',
+                    borderRadius: '8px',
+                    padding: '10px',
+                    boxSizing: 'border-box',
+                    transform: `rotate(${p._rot}deg)`,
+                    boxShadow: '0 6px 10px rgba(0,0,0,0.35)',
+                    zIndex: 4 + i,
+                    color: '#333',
+                    fontWeight: 'bold',
+                    overflow: 'hidden'
+                  }}
+                >
+                  <div style={{ fontSize: '1.05rem', marginBottom: '6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name}</div>
+                  <div style={{ fontSize: '0.9rem', marginBottom: '4px' }}>Cost: ${p.cost}</div>
+                  <div style={{ fontSize: '0.9rem' }}>Rent: ${p.rent}</div>
+                </div>
+              );
+            })}
+          </div>
+
           <div style={{ 
             position: 'relative',
             margin: '300px'
