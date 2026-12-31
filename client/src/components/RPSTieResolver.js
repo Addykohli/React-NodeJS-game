@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import cash500 from '../assets/cash500.png';
 import cash1000 from '../assets/cash1000.png';
 import cash5000 from '../assets/cash5000.png';
 import cash10000 from '../assets/cash10000.png';
-import cashBehind from '../assets/cashBehind.png';const cashAmounts = [
+import cashBehind from '../assets/cashBehind.png';
+
+const cashAmounts = [
   { amount: 500, image: cash500 },
   { amount: 1000, image: cash1000 },
   { amount: 5000, image: cash5000 },
@@ -17,134 +19,137 @@ const RPSTieResolver = ({ maxAmount, gameId, tiedPlayerId, tiedPlayerName, socke
   const [isActive, setIsActive] = useState(true);
   const [isExiting, setIsExiting] = useState(false);
   const [hasEntered, setHasEntered] = useState(false);
-  const [availableAmounts] = useState(() => 
-    cashAmounts
-      .filter(card => card.amount <= maxAmount)
-      .sort(() => Math.random() - 0.5)
-  );
 
-  
+  const onResolvedRef = useRef(onResolved);
+  const timersRef = useRef([]);
+  const hasEmittedRef = useRef(false);
+
   useEffect(() => {
-    if (maxAmount < 500) {
-      socket.emit('stonePaperScissorsTieAmount', { 
-        gameId, 
-        amount: maxAmount,
-        tiedPlayerId 
-      });
-      if (onResolved) onResolved();
-      return;
-    }
+    onResolvedRef.current = onResolved;
+  }, [onResolved]);
 
-    setTimeout(() => {
-      setHasEntered(true);
-    }, 100);
+  // Shuffle cards once per tie (per tied player), not on every re-render.
+  const availableAmounts = useMemo(() => {
+    const filtered = cashAmounts.filter(card => card.amount <= maxAmount);
+    // Always show at least one bill when the tied player has any money (< 500 included).
+    const base = filtered.length > 0
+      ? filtered
+      : [{ amount: maxAmount, image: cash500 }];
+    return [...base].sort(() => Math.random() - 0.5);
+  }, [maxAmount, gameId, tiedPlayerId]);
 
+  useEffect(() => {
+    const t = setTimeout(() => setHasEntered(true), 100);
+    timersRef.current.push(t);
     return () => {
-
+      timersRef.current.forEach(id => clearTimeout(id));
+      timersRef.current = [];
     };
-  }, [maxAmount, gameId, tiedPlayerId, tiedPlayerName, socket, onResolved]);
+  }, []);
+
+  const schedule = (fn, delay) => {
+    const id = setTimeout(fn, delay);
+    timersRef.current.push(id);
+    return id;
+  };
 
   const handleCashClick = (index) => {
-    if (selectedIndex !== null) {
+    if (selectedIndex !== null || !availableAmounts[index] || hasEmittedRef.current) {
       return;
     }
 
+    const amount = Math.min(availableAmounts[index].amount, maxAmount);
     setSelectedIndex(index);
-    const amount = availableAmounts[index].amount;
     setRevealedAmount(amount);
 
-    setTimeout(() => {
-      
+    schedule(() => {
       setShowAll(true);
-      
-      
-      setTimeout(() => {      
-        
-        socket.emit('stonePaperScissorsTieAmount', { 
-          gameId, 
+
+      schedule(() => {
+        hasEmittedRef.current = true;
+        socket.emit('stonePaperScissorsTieAmount', {
+          gameId,
           amount,
-          tiedPlayerId 
+          tiedPlayerId
         });
-        
-        
-        setTimeout(() => {
+
+        schedule(() => {
           setIsExiting(true);
-          
-          
-          setTimeout(() => {
+
+          schedule(() => {
             setIsActive(false);
-            if (onResolved) onResolved();
+            if (onResolvedRef.current) onResolvedRef.current();
           }, 1000);
         }, 500);
       }, 3000);
     }, 3000);
   };
 
-  
-  if (maxAmount < 500 || !isActive) return null;
+  if (maxAmount <= 0 || !isActive) return null;
 
   return (
     <div style={{
-      position: 'absolute',
-      top: '50%',
-      left: '50%',
-      transform: 'translate(-50%, -50%)',
+      position: 'relative',
       display: 'flex',
       flexDirection: 'column',
       alignItems: 'center',
-      gap: '20px',
-      zIndex: 1000
+      gap: '16px',
+      padding: '24px 28px',
+      backgroundColor: 'rgba(0, 0, 0, 0.85)',
+      borderRadius: '16px',
+      border: '2px solid rgba(255, 255, 255, 0.25)',
+      boxShadow: '0 10px 30px rgba(0, 0, 0, 0.6)'
     }}>
       <div style={{
         color: '#fff',
         fontSize: '1.4em',
         textAlign: 'center',
-        marginBottom: '10px',
-        backgroundColor: 'rgba(0, 0, 0, 0.7)',
-        padding: '10px 20px',
-        borderRadius: '8px'
+        fontWeight: 'bold'
       }}>
-        Choose amount to take from {tiedPlayerName}:
+        Tie with {tiedPlayerName}! Pick a bill to draw:
       </div>
       <div style={{
         display: 'flex',
         flexDirection: 'row',
         gap: '20px',
-        padding: '20px'
+        padding: '10px'
       }}>
         {availableAmounts.map((card, index) => {
           const isSelected = index === selectedIndex;
-          
-          
-          let currentImage = cashBehind;
-          if (isSelected && selectedIndex !== null) {
-            
-            currentImage = card.image;
-          } else if (showAll) {
-            
-            currentImage = card.image;
-          }
+          const currentImage = (isSelected || showAll) ? card.image : cashBehind;
 
           return (
-            <img
-              key={index}
-              src={currentImage}
-              alt={`Cash ${card.amount}`}
-              onClick={() => handleCashClick(index)}
-              style={{
-                cursor: !selectedIndex ? 'pointer' : 'default',
-                width: '150px',
-                height: '220px', 
-                objectFit: 'contain',
-                transform: `translateY(${hasEntered ? '0' : '-100vh'}) 
-                           ${isExiting ? `translateY(${isSelected ? '100vh' : '-100vh'})` : ''}`,
-                transition: 'transform 1s ease',
-                position: 'relative'
-              }}
-            />
+            <div key={index} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+              <img
+                src={currentImage}
+                alt={isSelected || showAll ? `Cash ${card.amount}` : 'Face-down bill'}
+                onClick={() => handleCashClick(index)}
+                style={{
+                  cursor: selectedIndex === null ? 'pointer' : 'default',
+                  width: '150px',
+                  height: '220px',
+                  objectFit: 'contain',
+                  transform: `translateY(${hasEntered ? '0' : '-100vh'}) ${
+                    isExiting ? `translateY(${isSelected ? '100vh' : '-100vh'})` : ''
+                  }`,
+                  transition: 'transform 1s ease',
+                  position: 'relative'
+                }}
+              />
+              {(isSelected || showAll) && (
+                <div style={{ color: '#4CAF50', fontWeight: 'bold', fontSize: '1.1em' }}>
+                  ${card.amount.toLocaleString()}
+                </div>
+              )}
+            </div>
           );
         })}
       </div>
+      {selectedIndex !== null && revealedAmount !== null && (
+        <div style={{ color: '#4CAF50', fontSize: '1.2em', fontWeight: 'bold', textAlign: 'center' }}>
+          You drew ${revealedAmount.toLocaleString()} from {tiedPlayerName}!
+        </div>
+      )}
     </div>
   );
 };

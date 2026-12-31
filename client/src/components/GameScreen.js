@@ -337,6 +337,47 @@ if (!isActive) {
   );
 };
 
+const RpsResultSummary = ({ result, activeTie }) => {
+  const entries = Array.isArray(result.results) && result.results.length > 0
+    ? result.results
+    : [
+        ...(result.winners || []).map(w => ({ socketId: w.socketId, name: w.name, choice: w.choice, outcome: 'loss' })),
+        ...(result.losers || []).map(l => ({ socketId: l.socketId, name: l.name, choice: l.choice, outcome: 'win' })),
+        ...(result.ties || []).map(t => ({ socketId: t.socketId, name: t.name, choice: t.choice, outcome: 'tie' }))
+      ];
+
+  return (
+    <div style={{
+      textAlign: 'center',
+      color: '#fff',
+      fontSize: '1.4em'
+    }}>
+      <div style={{ fontWeight: 'bold', marginBottom: '6px' }}>
+        {result.landingPlayer.name} chose {result.landingPlayer.choice}
+      </div>
+      {entries.map(entry => (
+        <div
+          key={entry.socketId}
+          style={{
+            color: entry.outcome === 'win' ? '#4CAF50' : (entry.outcome === 'loss' ? '#f44336' : '#FFD54F')
+          }}
+        >
+          {entry.outcome === 'win'
+            ? `Won against ${entry.name} (${entry.choice})`
+            : entry.outcome === 'loss'
+              ? `Lost against ${entry.name} (${entry.choice})`
+              : `Tied with ${entry.name} (${entry.choice})`}
+        </div>
+      ))}
+      {activeTie && (
+        <div style={{ color: '#FFD54F', fontSize: '0.85em', marginTop: '8px' }}>
+          Resolving tie: pick a bill from {activeTie.tiedPlayerName}...
+        </div>
+      )}
+    </div>
+  );
+};
+
 export default function GameScreen() {
   const {
     player,
@@ -366,10 +407,21 @@ export default function GameScreen() {
   
 
   useEffect(() => {
-    if (rpsResult) {
-      const timeout = setTimeout(() => setRpsResult(null), 5000);
-      return () => clearTimeout(timeout);
-    }
+    if (!rpsResult) return undefined;
+    const hasPendingTies = !rpsResult.tiesResolved &&
+      Array.isArray(rpsResult.ties) &&
+      rpsResult.ties.length > 0;
+
+    const timeout = setTimeout(() => {
+      if (!hasPendingTies) {
+        setRpsResult(null);
+        setRpsGame(null);
+        setRpsChoice(null);
+        setRpsTieAmount(null);
+      }
+    }, 6000);
+
+    return () => clearTimeout(timeout);
   }, [rpsResult]);
   const [rpsTieAmount, setRpsTieAmount] = useState(null);
   const [activeSidePanel, setActiveSidePanel] = useState(null);
@@ -846,77 +898,41 @@ export default function GameScreen() {
 
     socket.on('stonePaperScissorsResult', (result) => {
       setRpsResult(result);
-      
-      const updatedPlayers = players.map(p => {
+
+      const resolveLoanMoney = (base, info) => ({
+        ...base,
+        money: info.money < 0 ? 0 : info.money,
+        loan: info.money < 0
+          ? (info.loan || 0) + Math.abs(info.money)
+          : (info.loan || 0)
+      });
+
+      setPlayers(prevPlayers => prevPlayers.map(p => {
         if (p.socketId === result.landingPlayer.socketId) {
-          return { 
-            ...p, 
-            money: result.landingPlayer.money < 0 ? 0 : result.landingPlayer.money,
-            loan: result.landingPlayer.money < 0 ? 
-              (result.landingPlayer.loan || 0) + Math.abs(result.landingPlayer.money) : 
-              (result.landingPlayer.loan || 0)
-          };
+          return resolveLoanMoney(p, result.landingPlayer);
         }
-        const winner = result.winners.find(w => w.socketId === p.socketId);
+        const winner = (result.winners || []).find(w => w.socketId === p.socketId);
         if (winner) {
-          return { 
-            ...p, 
-            money: winner.money < 0 ? 0 : winner.money,
-            loan: winner.money < 0 ? 
-              (winner.loan || 0) + Math.abs(winner.money) : 
-              (winner.loan || 0)
-          };
+          return resolveLoanMoney(p, winner);
         }
-        const loser = result.losers.find(l => l.socketId === p.socketId);
+        const loser = (result.losers || []).find(l => l.socketId === p.socketId);
         if (loser) {
-          return { 
-            ...p, 
-            money: loser.money < 0 ? 0 : loser.money,
-            loan: loser.money < 0 ? 
-              (loser.loan || 0) + Math.abs(loser.money) : 
-              (loser.loan || 0)
-          };
+          return resolveLoanMoney(p, loser);
         }
         return p;
-      });
-      setPlayers(updatedPlayers);
+      }));
 
-      if (player.socketId === result.landingPlayer.socketId) {
-        setPlayer(prev => ({ 
-          ...prev, 
-          money: result.landingPlayer.money < 0 ? 0 : result.landingPlayer.money,
-          loan: result.landingPlayer.money < 0 ? 
-            (result.landingPlayer.loan || 0) + Math.abs(result.landingPlayer.money) : 
-            (result.landingPlayer.loan || 0)
-        }));
-      } else {
-        const winner = result.winners.find(w => w.socketId === player.socketId);
+      if (player?.socketId === result.landingPlayer.socketId) {
+        setPlayer(prev => prev ? resolveLoanMoney(prev, result.landingPlayer) : prev);
+      } else if (player) {
+        const winner = (result.winners || []).find(w => w.socketId === player.socketId);
+        const loser = (result.losers || []).find(l => l.socketId === player.socketId);
         if (winner) {
-          setPlayer(prev => ({ 
-            ...prev, 
-            money: winner.money < 0 ? 0 : winner.money,
-            loan: winner.money < 0 ? 
-              (winner.loan || 0) + Math.abs(winner.money) : 
-              (winner.loan || 0)
-          }));
+          setPlayer(prev => prev ? resolveLoanMoney(prev, winner) : prev);
+        } else if (loser) {
+          setPlayer(prev => prev ? resolveLoanMoney(prev, loser) : prev);
         }
-        const loser = result.losers.find(l => l.socketId === player.socketId);
-        if (loser) {
-          }
       }
-
-      result.winners.forEach(winner => {
-        result.losers.forEach(loser => {
-          const message = `${winner.name} won against ${loser.name} in RPS (${winner.choice} vs ${loser.choice}). ${winner.name} now has $${winner.money.toLocaleString()}${winner.loan ? ` and $${winner.loan.toLocaleString()} loan` : ''} and ${loser.name} has $${loser.money.toLocaleString()}${loser.loan ? ` and $${loser.loan.toLocaleString()} loan` : ''}. ${winner.name} drew $${winner.drawnAmount.toLocaleString()} from ${loser.name}.`;
-          setGameEvents(prev => [...prev, { message }]);
-        });
-      });
-
-      setTimeout(() => {
-        setRpsGame(null);
-        setRpsResult(null);
-        setRpsChoice(null);
-      }, 3000);
     });
 
     socket.on('stonePaperScissorsTie', ({ landingPlayerId, tiedPlayerId, tiedPlayerName, maxAmount, gameId }) => {
@@ -926,7 +942,7 @@ export default function GameScreen() {
     });
 
     socket.on('stonePaperScissorsTieResolved', (result) => {
-      const updatedPlayers = players.map(p => {
+      setPlayers(prevPlayers => prevPlayers.map(p => {
         if (p.socketId === result.landingPlayer.socketId) {
           return { ...p, money: result.landingPlayer.money };
         }
@@ -934,8 +950,7 @@ export default function GameScreen() {
           return { ...p, money: result.tiedPlayer.money };
         }
         return p;
-      });
-      setPlayers(updatedPlayers);
+      }));
 
       if (player?.socketId === result.landingPlayer.socketId) {
         setPlayer(prev => ({ ...prev, money: result.landingPlayer.money }));
@@ -943,17 +958,8 @@ export default function GameScreen() {
         setPlayer(prev => ({ ...prev, money: result.tiedPlayer.money }));
       }
 
-      const message = `${result.landingPlayer.name} and ${result.tiedPlayer.name} tied in RPS. ${result.landingPlayer.name} drew $${result.drawnAmount.toLocaleString()} from ${result.tiedPlayer.name}. ${result.landingPlayer.name} now has $${result.landingPlayer.money.toLocaleString()} and ${result.tiedPlayer.name} has $${result.tiedPlayer.money.toLocaleString()}.`;
-      setGameEvents(prev => [...prev, { message }]);
-
-      if (result.remainingTies > 0) {
-        setRpsTieAmount(null);
-      } else {
-        setRpsGame(null);
-        setRpsResult(null);
-        setRpsChoice(null);
-        setRpsTieAmount(null);
-      }
+      // Game event broadcast is handled by the server's gameEvent (visible to all players & saved in history).
+      // rpsTieAmount / rpsResult lifecycle is managed by the next tie event, onResolved, and final result.
     });
 
     return () => {
@@ -1723,17 +1729,20 @@ export default function GameScreen() {
                 top: '50%',
                 left: '50%',
                 transform: 'translate(-50%, -50%)',
-                zIndex: 999
+                zIndex: 10000
               }}>
                 <RPSTieResolver
+                  key={`${rpsTieAmount.gameId}-${rpsTieAmount.tiedPlayerId}`}
                   maxAmount={rpsTieAmount.maxAmount}
                   gameId={rpsTieAmount.gameId}
                   tiedPlayerId={rpsTieAmount.tiedPlayerId}
                   tiedPlayerName={rpsTieAmount.tiedPlayerName}
                   socket={socket}
                   onResolved={() => {
-                    setRpsTieAmount(null);
-                    setRpsGame(null);
+                    const resolvedTiePlayerId = rpsTieAmount.tiedPlayerId;
+                    setRpsTieAmount(prev => (
+                      prev && prev.tiedPlayerId === resolvedTiePlayerId ? null : prev
+                    ));
                   }}
                 />
               </div>
@@ -2066,25 +2075,7 @@ export default function GameScreen() {
                     gap: '15px'
                   }}>
                     {rpsResult ? (
-                      <div style={{
-                        textAlign: 'center',
-                        color: '#fff',
-                        fontSize: '1.4em'
-                      }}>
-                        <div>
-                          {rpsResult.landingPlayer.name}'s choice: {rpsResult.landingPlayer.choice}
-                        </div>
-                        {rpsResult.winners.map(winner => (
-                          <div key={winner.socketId} style={{ color: '#f44336' }}>
-                            Lost against {winner.name} ({winner.choice})
-                          </div>
-                        ))}
-                        {rpsResult.losers.map(loser => (
-                          <div key={loser.socketId} style={{ color: '#4CAF50' }}>
-                            Won against {loser.name} ({loser.choice})
-                          </div>
-                        ))}
-                      </div>
+                      <RpsResultSummary result={rpsResult} activeTie={rpsTieAmount} />
                     ) : (
                       <div style={{
                         display: 'flex',
@@ -2467,25 +2458,7 @@ export default function GameScreen() {
                       gap: '15px'
                     }}>
                       {rpsResult ? (
-                        <div style={{
-                          textAlign: 'center',
-                          color: '#fff',
-                          fontSize: '1.4em'
-                        }}>
-                          <div>
-                            {rpsResult.landingPlayer.name}'s choice: {rpsResult.landingPlayer.choice}
-                          </div>
-                          {rpsResult.winners.map(winner => (
-                            <div key={winner.socketId} style={{ color: '#f44336' }}>
-                              Lost against {winner.name} ({winner.choice})
-                            </div>
-                          ))}
-                          {rpsResult.losers.map(loser => (
-                            <div key={loser.socketId} style={{ color: '#4CAF50' }}>
-                              Won against {loser.name} ({loser.choice})
-                            </div>
-                          ))}
-                        </div>
+                        <RpsResultSummary result={rpsResult} activeTie={rpsTieAmount} />
                       ) : null}
                     </div>
                   )}

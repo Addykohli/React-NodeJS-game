@@ -2272,6 +2272,88 @@ io.on('connection', socket => {
     }
   });
 
+  const getRpsDrawableAmount = (player) => {
+    if (!player) return 0;
+    const money = Number(player.money) || 0;
+    return Math.min(10000, Math.max(0, Math.floor(money)));
+  };
+
+  const buildRpsResultPayload = (currentGame, tiesOverride) => {
+    const lp = currentGame.landingPlayer;
+    const tiesSource = tiesOverride !== undefined ? tiesOverride : currentGame.ties;
+    return {
+      landingPlayer: {
+        ...lp,
+        choice: currentGame.choices.landingPlayer,
+        money: lp.money
+      },
+      winners: currentGame.winners.map(p => ({
+        ...p,
+        choice: currentGame.choices[p.socketId],
+        money: p.money
+      })),
+      losers: currentGame.losers.map(p => ({
+        ...p,
+        choice: currentGame.choices[p.socketId],
+        money: p.money
+      })),
+      ties: tiesSource.map(p => ({
+        ...p,
+        choice: currentGame.choices[p.socketId],
+        money: p.money
+      })),
+      // Explicit per-opponent breakdown from the landing player's perspective.
+      results: currentGame.closestPlayers.map(p => {
+        const ch = currentGame.choices[p.socketId];
+        const outcome = determineRPSWinner(currentGame.choices.landingPlayer, ch);
+        return {
+          socketId: p.socketId,
+          name: p.name,
+          choice: ch,
+          outcome: outcome === 'tie' ? 'tie' : (outcome === 'landingPlayer' ? 'win' : 'loss'),
+          money: p.money
+        };
+      })
+    };
+  };
+
+  const emitNextRpsTie = (gameId) => {
+    const currentGame = activeRPSGames[gameId];
+    if (!currentGame) return false;
+
+    if (!Array.isArray(currentGame.pendingTieIds)) {
+      currentGame.pendingTieIds = currentGame.ties.map(p => p.socketId);
+    }
+
+    while (currentGame.pendingTieIds.length > 0) {
+      const nextId = currentGame.pendingTieIds[0];
+      const tiedPlayer = currentGame.ties.find(p => p.socketId === nextId);
+      const maxAmount = getRpsDrawableAmount(tiedPlayer);
+
+      if (!tiedPlayer || maxAmount <= 0) {
+        if (tiedPlayer) {
+          broadcastGameEvent(`[RPS] ${currentGame.landingPlayer.name} tied with ${tiedPlayer.name} (${currentGame.choices[tiedPlayer.socketId]} vs ${currentGame.choices.landingPlayer}), but ${tiedPlayer.name} had no money to draw.`);
+        }
+        currentGame.pendingTieIds.shift();
+        continue;
+      }
+
+      currentGame.activeTieId = nextId;
+      io.emit('stonePaperScissorsTie', {
+        landingPlayerId: currentGame.landingPlayer.socketId,
+        tiedPlayerId: tiedPlayer.socketId,
+        tiedPlayerName: tiedPlayer.name,
+        maxAmount,
+        remainingTies: currentGame.pendingTieIds.length,
+        gameId
+      });
+      return true;
+    }
+
+    currentGame.activeTieId = null;
+    return false;
+  };
+
   socket.on('stonePaperScissorsChoice', async ({ choice, gameId }) => {
     console.log('[stonePaperScissorsChoice]', { choice, gameId });
 
@@ -2281,7 +2363,15 @@ io.on('connection', socket => {
       return;
     }
 
-    console.log('Current game state before choice:', currentGame);
+    if (currentGame.resolving) {
+      console.log('[RPS] Game is already resolving or finished, ignoring choice:', { gameId, choice });
+      return;
+    }
+
+    if (!['rock', 'paper', 'scissors'].includes(choice)) {
+      console.log('[RPS] Invalid choice:', choice);
+      return;
+    }
 
     if (socket.id === currentGame.landingPlayer.socketId) {
       currentGame.choices.landingPlayer = choice;
@@ -2298,121 +2388,132 @@ io.on('connection', socket => {
     const allChoicesMade = currentGame.choices.landingPlayer &&
       currentGame.closestPlayers.every(p => currentGame.choices[p.socketId]);
 
-    if (allChoicesMade) {
-      console.log('All players have chosen. Determining winners and ties...');
+    if (!allChoicesMade) {
+      return;
+    }
 
-      currentGame.closestPlayers.forEach(player => {
-        const result = determineRPSWinner(
-          currentGame.choices.landingPlayer,
-          currentGame.choices[player.socketId]
-        );
+    currentGame.resolving = true;
+    console.log('All players have chosen. Determining winners and ties...');
 
-        if (result === 'tie') {
-          currentGame.ties.push(player);
-        } else if (result === 'landingPlayer') {
-          currentGame.winners.push(player);
-        } else {
-          currentGame.losers.push(player);
-        }
+    currentGame.winners = [];
+    currentGame.losers = [];
+    currentGame.ties = [];
+
+    currentGame.closestPlayers.forEach(player => {
+      const result = determineRPSWinner(
+        currentGame.choices.landingPlayer,
+        currentGame.choices[player.socketId]
+      );
+
+      if (result === 'tie') {
+        currentGame.ties.push(player);
+      } else if (result === 'landingPlayer') {
+        currentGame.winners.push(player);
+      } else {
+        currentGame.losers.push(player);
+      }
+    });
+
+    if (currentGame.winners.length > 0) {
+      const moneyAmounts = currentGame.winners.map(p => p.money);
+      const sumRest = moneyAmounts.reduce((sum, amount) => sum + Math.max(0, amount), 0);
+      const toDistribute = currentGame.landingPlayer.money;
+
+      currentGame.landingPlayer.money = sumRest;
+
+      const shareAmount = Math.floor(toDistribute / currentGame.winners.length);
+      currentGame.winners.forEach(player => {
+        player.money = shareAmount;
       });
 
-      if (currentGame.winners.length > 0) {
-        const moneyAmounts = currentGame.winners.map(p => p.money);
-        const sumRest = moneyAmounts.reduce((sum, amount) => sum + Math.max(0, amount), 0);
-        const toDistribute = currentGame.landingPlayer.money;
-
-        currentGame.landingPlayer.money = sumRest;
-
-        const shareAmount = Math.floor(toDistribute / currentGame.winners.length);
-        currentGame.winners.forEach(player => {
-          player.money = shareAmount;
-        });
+      try {
+        const transaction = await sequelize.transaction();
 
         try {
-          const transaction = await sequelize.transaction();
+          await Player.update(
+            { money: currentGame.landingPlayer.money },
+            {
+              where: { socketId: currentGame.landingPlayer.socketId },
+              transaction
+            }
+          );
 
-          try {
+          for (const player of currentGame.winners) {
             await Player.update(
-              { money: currentGame.landingPlayer.money },
               {
-                where: { socketId: currentGame.landingPlayer.socketId },
+                money: player.money,
+                loan: player.money < 0 ?
+                  (player.loan || 0) + Math.abs(player.money) :
+                  (player.loan || 0)
+              },
+              {
+                where: { socketId: player.socketId },
                 transaction
               }
             );
-
-            for (const player of currentGame.winners) {
-              await Player.update(
-                {
-                  money: player.money,
-                  loan: player.money < 0 ?
-                    (player.loan || 0) + Math.abs(player.money) :
-                    (player.loan || 0)
-                },
-                {
-                  where: { socketId: player.socketId }
-                }
-              );
-            }
-
-            engine.session.players = engine.session.players.map(p => {
-              if (p.socketId === currentGame.landingPlayer.socketId) {
-                return { ...p, money: currentGame.landingPlayer.money };
-              }
-              const winner = currentGame.winners.find(w => w.socketId === p.socketId);
-              if (winner) {
-                return { ...p, money: winner.money };
-              }
-              return p;
-            });
-
-            await transaction.commit();
-
-            io.emit('playersStateUpdate', {
-              players: engine.session.players
-            });
-
-          } catch (err) {
-            await transaction.rollback();
-            console.error('Error updating player money:', err);
           }
-        } catch (err) {
-          console.error('Error in transaction:', err);
-        }
-      }
 
-      if (currentGame.ties.length > 0) {
-        currentGame.ties.forEach(tiedPlayer => {
-          const maxAmount = Math.min(10000, tiedPlayer.money);
-          io.emit('stonePaperScissorsTie', {
-            landingPlayerId: currentGame.landingPlayer.socketId,
-            tiedPlayerId: tiedPlayer.socketId,
-            tiedPlayerName: tiedPlayer.name,
-            maxAmount,
-            gameId
+          engine.session.players = engine.session.players.map(p => {
+            if (p.socketId === currentGame.landingPlayer.socketId) {
+              return { ...p, money: currentGame.landingPlayer.money };
+            }
+            const winner = currentGame.winners.find(w => w.socketId === p.socketId);
+            if (winner) {
+              return { ...p, money: winner.money };
+            }
+            return p;
           });
-        });
-      } else {
-        io.emit('stonePaperScissorsResult', {
-          landingPlayer: {
-            ...currentGame.landingPlayer,
-            choice: currentGame.choices.landingPlayer,
-            money: currentGame.landingPlayer.money
-          },
-          winners: currentGame.winners.map(p => ({
-            ...p,
-            choice: currentGame.choices[p.socketId],
-            money: p.money
-          })),
-          losers: currentGame.losers.map(p => ({
-            ...p,
-            choice: currentGame.choices[p.socketId],
-            money: p.money
-          })),
-          ties: []
-        });
 
+          if (currentSessionId) {
+            await GameSession.update(
+              { players: engine.session.players },
+              { where: { id: currentSessionId }, transaction }
+            );
+          }
+
+          await transaction.commit();
+
+          io.emit('playersStateUpdate', {
+            players: engine.session.players
+          });
+
+        } catch (err) {
+          await transaction.rollback();
+          console.error('Error updating player money:', err);
+        }
+      } catch (err) {
+        console.error('Error in transaction:', err);
+      }
+    }
+
+    const landingChoice = currentGame.choices.landingPlayer;
+    const lpName = currentGame.landingPlayer.name;
+    const matchupSummaries = currentGame.closestPlayers.map(p => {
+      const ch = currentGame.choices[p.socketId];
+      const outcome = determineRPSWinner(landingChoice, ch);
+      if (outcome === 'tie') return `tied with ${p.name} (${ch})`;
+      if (outcome === 'landingPlayer') return `beat ${p.name} (${ch})`;
+      return `lost to ${p.name} (${ch})`;
+    });
+    broadcastGameEvent(`[RPS] ${lpName} (${landingChoice}) ${matchupSummaries.join(', ')}.`);
+
+    // Always emit full result (including mixed win/loss + tie cases).
+    io.emit('stonePaperScissorsResult', buildRpsResultPayload(currentGame));
+
+    if (currentGame.ties.length > 0) {
+      currentGame.pendingTieIds = currentGame.ties.map(p => p.socketId);
+      const hasDrawableTie = emitNextRpsTie(gameId);
+      if (!hasDrawableTie) {
+        io.emit('stonePaperScissorsResult', {
+          ...buildRpsResultPayload(currentGame, []),
+          tiesResolved: true
+        });
+        io.to(currentGame.landingPlayer.socketId).emit('movementDone');
         delete activeRPSGames[gameId];
       }
+    } else {
+      io.to(currentGame.landingPlayer.socketId).emit('movementDone');
+      delete activeRPSGames[gameId];
     }
   });
 
@@ -2422,6 +2523,16 @@ io.on('connection', socket => {
     const currentGame = activeRPSGames[gameId];
     if (!currentGame) {
       console.log('Game not found:', gameId);
+      return;
+    }
+
+    if (!Array.isArray(currentGame.pendingTieIds)) {
+      currentGame.pendingTieIds = currentGame.ties.map(p => p.socketId);
+    }
+
+    // Ignore duplicate/stale submissions for ties that are already resolved.
+    if (!currentGame.pendingTieIds.includes(tiedPlayerId)) {
+      console.log('[RPS] Ignoring already-resolved or unexpected tie amount:', { gameId, tiedPlayerId });
       return;
     }
 
@@ -2435,8 +2546,14 @@ io.on('connection', socket => {
         }
 
         const landingPlayer = currentGame.landingPlayer;
-        landingPlayer.money += amount;
-        tiedPlayer.money -= amount;
+        const maxDrawable = getRpsDrawableAmount(tiedPlayer);
+        const numericAmount = Number(amount);
+        const safeAmount = Number.isFinite(numericAmount)
+          ? Math.max(0, Math.min(Math.floor(numericAmount), maxDrawable))
+          : 0;
+
+        landingPlayer.money += safeAmount;
+        tiedPlayer.money -= safeAmount;
 
         landingPlayer.hasMoved = true;
         tiedPlayer.hasMoved = true;
@@ -2462,6 +2579,7 @@ io.on('connection', socket => {
             transaction
           }
         );
+
         engine.session.players = engine.session.players.map(p => {
           if (p.socketId === landingPlayer.socketId) {
             return { ...p, money: landingPlayer.money, hasMoved: true };
@@ -2484,23 +2602,36 @@ io.on('connection', socket => {
 
         await transaction.commit();
 
-        currentGame.ties = currentGame.ties.filter(p => p.socketId !== tiedPlayerId);
+        currentGame.pendingTieIds = currentGame.pendingTieIds.filter(id => id !== tiedPlayerId);
+        currentGame.activeTieId = null;
 
         io.emit('playersStateUpdate', {
           players: engine.session.players
         });
 
-        io.to(landingPlayer.socketId).emit('movementDone');
         io.to(tiedPlayer.socketId).emit('movementDone');
+
+        const hasNext = emitNextRpsTie(gameId);
+        const remainingDrawableTies = currentGame.pendingTieIds.length;
 
         io.emit('stonePaperScissorsTieResolved', {
           landingPlayer,
           tiedPlayer,
-          drawnAmount: amount,
-          remainingTies: currentGame.ties.length
+          drawnAmount: safeAmount,
+          remainingTies: hasNext ? remainingDrawableTies : 0
         });
 
-        if (currentGame.ties.length === 0) {
+        broadcastGameEvent(
+          `[RPS] ${landingPlayer.name} drew $${safeAmount.toLocaleString()} from ${tiedPlayer.name} after their tie. ` +
+          `${landingPlayer.name} now has $${landingPlayer.money.toLocaleString()} and ${tiedPlayer.name} has $${tiedPlayer.money.toLocaleString()}.`
+        );
+
+        if (!hasNext) {
+          io.to(landingPlayer.socketId).emit('movementDone');
+          io.emit('stonePaperScissorsResult', {
+            ...buildRpsResultPayload(currentGame, []),
+            tiesResolved: true
+          });
           delete activeRPSGames[gameId];
         }
       } catch (err) {
@@ -2699,156 +2830,6 @@ io.on('connection', socket => {
       });
 
       throw error;
-    }
-  });
-
-  socket.on('stonePaperScissorsStart', (game) => {
-    console.log('[RPS] Game started:', game);
-
-    const landingPlayer = game.landingPlayer;
-    if (landingPlayer.loan) {
-      landingPlayer.money -= landingPlayer.loan;
-      landingPlayer.loan = 0;
-    }
-
-    game.closestPlayers.forEach(player => {
-      if (player.loan) {
-        player.money -= player.loan;
-        player.loan = 0;
-      }
-    });
-
-    activeRPSGames[game.gameId] = {
-      landingPlayer: landingPlayer,
-      closestPlayers: game.closestPlayers,
-      choices: {},
-      winners: [],
-      ties: [],
-      losers: []
-    };
-
-    io.emit('stonePaperScissorsStart', {
-      landingPlayer: landingPlayer,
-      closestPlayers: game.closestPlayers,
-      gameId: game.gameId
-    });
-  });
-
-  socket.on('stonePaperScissorsResult', async (result) => {
-    console.log('[RPS] Result received:', result);
-    setRpsResult(result);
-
-    const updatedPlayers = players.map(p => {
-      const didWin = result.results?.some(r =>
-        r.winner === 'landingPlayer' ||
-        (r.winner === 'tie' && r.landingPlayerChoice && r.closestPlayerChoice)
-      );
-
-      if (p.socketId === result.landingPlayer.socketId && didWin) {
-        let newMoney = result.landingPlayer.money;
-        let newLoan = result.landingPlayer.loan || 0;
-
-        if (newMoney < 0) {
-          newLoan += Math.abs(newMoney);
-          newMoney = 0;
-        }
-
-        return { ...p, money: newMoney, loan: newLoan };
-      }
-
-      const winner = result.winners.find(w => w.socketId === p.socketId);
-      if (winner) {
-        let newMoney = winner.money;
-        let newLoan = winner.loan || 0;
-
-        if (newMoney < 0) {
-          newLoan += Math.abs(newMoney);
-          newMoney = 0;
-        }
-
-        return { ...p, money: newMoney, loan: newLoan };
-      }
-
-      const loser = result.losers.find(l => l.socketId === p.socketId);
-      if (loser) {
-        let newMoney = loser.money;
-        let newLoan = loser.loan || 0;
-
-        if (newMoney < 0) {
-          newLoan += Math.abs(newMoney);
-          newMoney = 0;
-        }
-
-        return { ...p, money: newMoney, loan: newLoan };
-      }
-
-      return p;
-    });
-
-    try {
-      const transaction = await sequelize.transaction();
-
-      try {
-        await Player.update(
-          {
-            money: result.landingPlayer.money < 0 ? 0 : result.landingPlayer.money,
-            loan: result.landingPlayer.money < 0 ?
-              (result.landingPlayer.loan || 0) + Math.abs(result.landingPlayer.money) :
-              (result.landingPlayer.loan || 0)
-          },
-          {
-            where: { socketId: result.landingPlayer.socketId },
-            transaction
-          }
-        );
-
-        for (const winner of result.winners) {
-          await Player.update(
-            {
-              money: winner.money < 0 ? 0 : winner.money,
-              loan: winner.money < 0 ?
-                (winner.loan || 0) + Math.abs(winner.money) :
-                (winner.loan || 0)
-            },
-            {
-              where: { socketId: winner.socketId },
-              transaction
-            }
-          );
-        }
-
-        for (const loser of result.losers) {
-          await Player.update(
-            {
-              money: loser.money < 0 ? 0 : loser.money,
-              loan: loser.money < 0 ?
-                (loser.loan || 0) + Math.abs(loser.money) :
-                (loser.loan || 0)
-            },
-            {
-              where: { socketId: loser.socketId },
-              transaction
-            }
-          );
-        }
-
-        if (currentSessionId) {
-          await GameSession.update(
-            { players: engine.session.players },
-            {
-              where: { id: currentSessionId },
-              transaction
-            }
-          );
-        }
-
-        await transaction.commit();
-      } catch (err) {
-        await transaction.rollback();
-        console.error('Error updating player money and loans after RPS:', err);
-      }
-    } catch (err) {
-      console.error('Error starting transaction:', err);
     }
   });
 
